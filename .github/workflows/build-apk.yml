@@ -1,0 +1,488 @@
+# Burik Layar: satu file ini menulis seluruh proyek Android lalu membangun APK-nya.
+# Simpan sebagai .github/workflows/build-apk.yml di repositori GitHub.
+name: Build Burik Layar APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Tulis proyek Android
+        run: |
+          mkdir -p app app/src/main app/src/main/java/com/buriklayar/app
+          cat > settings.gradle <<'__END_OF_FILE__'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "BurikLayar"
+          include ':app'
+          __END_OF_FILE__
+          cat > build.gradle <<'__END_OF_FILE__'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+          }
+          __END_OF_FILE__
+          cat > gradle.properties <<'__END_OF_FILE__'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.nonTransitiveRClass=true
+          __END_OF_FILE__
+          cat > app/build.gradle <<'__END_OF_FILE__'
+          plugins {
+              id 'com.android.application'
+          }
+
+          android {
+              namespace 'com.buriklayar.app'
+              compileSdk 34
+
+              defaultConfig {
+                  applicationId "com.buriklayar.app"
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
+
+              buildTypes {
+                  release {
+                      minifyEnabled false
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          __END_OF_FILE__
+          cat > app/src/main/AndroidManifest.xml <<'__END_OF_FILE__'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+              <application
+                  android:allowBackup="false"
+                  android:label="Burik Layar"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".OverlayService"
+                      android:exported="false"
+                      android:foregroundServiceType="specialUse">
+                      <property
+                          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                          android:value="Efek visual di atas layar" />
+                  </service>
+              </application>
+          </manifest>
+          __END_OF_FILE__
+          cat > app/src/main/java/com/buriklayar/app/GlitchView.java <<'__END_OF_FILE__'
+          package com.buriklayar.app;
+
+          import android.content.Context;
+          import android.content.SharedPreferences;
+          import android.graphics.Bitmap;
+          import android.graphics.BitmapShader;
+          import android.graphics.Canvas;
+          import android.graphics.Color;
+          import android.graphics.Matrix;
+          import android.graphics.Paint;
+          import android.graphics.Shader;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.view.View;
+
+          import java.util.Arrays;
+          import java.util.Random;
+
+          /** Lapisan kotak-kotak dan bintik yang berganti-ganti seperti video bitrate rendah. */
+          public class GlitchView extends View {
+              private static final int NOISE_SIZE = 128;
+
+              private final SharedPreferences prefs;
+              private final Handler handler = new Handler(Looper.getMainLooper());
+              private final Random rnd = new Random();
+              private final Paint blockPaint = new Paint();
+              private final Paint noisePaint = new Paint();
+              private final Matrix noiseMatrix = new Matrix();
+              private final BitmapShader noiseShader;
+              private final float density;
+
+              private int cell = 0;
+              private int cols = 0;
+              private int rows = 0;
+              private int[] colors = new int[0];
+              private boolean running = false;
+
+              private final Runnable tick;
+
+              public GlitchView(Context context) {
+                  super(context);
+                  prefs = context.getSharedPreferences("cfg", Context.MODE_PRIVATE);
+                  density = context.getResources().getDisplayMetrics().density;
+
+                  tick = new Runnable() {
+                      @Override
+                      public void run() {
+                          if (!running) return;
+                          step();
+                          invalidate();
+                          int delay = Math.max(40, prefs.getInt("delay", 120));
+                          handler.postDelayed(this, delay);
+                      }
+                  };
+
+                  blockPaint.setStyle(Paint.Style.FILL);
+                  blockPaint.setAntiAlias(false);
+
+                  int[] px = new int[NOISE_SIZE * NOISE_SIZE];
+                  for (int i = 0; i < px.length; i++) {
+                      int g = rnd.nextInt(256);
+                      int a = rnd.nextInt(256);
+                      px[i] = Color.argb(a, g, g, g);
+                  }
+                  Bitmap bmp = Bitmap.createBitmap(px, NOISE_SIZE, NOISE_SIZE, Bitmap.Config.ARGB_8888);
+                  noiseShader = new BitmapShader(bmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT);
+                  noisePaint.setShader(noiseShader);
+                  noisePaint.setFilterBitmap(false);
+              }
+
+              @Override
+              protected void onAttachedToWindow() {
+                  super.onAttachedToWindow();
+                  running = true;
+                  handler.post(tick);
+              }
+
+              @Override
+              protected void onDetachedFromWindow() {
+                  running = false;
+                  handler.removeCallbacks(tick);
+                  super.onDetachedFromWindow();
+              }
+
+              @Override
+              protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+                  super.onSizeChanged(w, h, oldw, oldh);
+                  rebuildGrid();
+              }
+
+              private int wantedCellPx() {
+                  int dp = Math.max(8, prefs.getInt("cell", 32));
+                  return Math.max(4, Math.round(dp * density));
+              }
+
+              private void rebuildGrid() {
+                  int w = getWidth();
+                  int h = getHeight();
+                  if (w <= 0 || h <= 0) return;
+                  cell = wantedCellPx();
+                  cols = (w + cell - 1) / cell;
+                  rows = (h + cell - 1) / cell;
+                  colors = new int[cols * rows];
+              }
+
+              private void step() {
+                  if (getWidth() <= 0 || getHeight() <= 0) return;
+                  if (cell == 0 || cell != wantedCellPx()) rebuildGrid();
+
+                  int total = colors.length;
+                  if (total == 0) return;
+
+                  float i = prefs.getInt("intensity", 50) / 100f;
+                  if (i <= 0f) {
+                      Arrays.fill(colors, 0);
+                      return;
+                  }
+
+                  // Hapus sebagian kotak lama.
+                  int clears = total / 4;
+                  for (int k = 0; k < clears; k++) {
+                      colors[rnd.nextInt(total)] = 0;
+                  }
+
+                  // Tambah kotak baru (1x1 sampai 3x3 sel) seperti gumpalan makroblok.
+                  float coverage = 0.03f + 0.35f * i;
+                  int adds = Math.max(1, (int) (total * coverage * 0.05f));
+                  for (int k = 0; k < adds; k++) {
+                      int size = 1 + rnd.nextInt(3);
+                      int cx = rnd.nextInt(cols);
+                      int cy = rnd.nextInt(rows);
+                      int color = randomColor(i);
+                      for (int dy = 0; dy < size && cy + dy < rows; dy++) {
+                          for (int dx = 0; dx < size && cx + dx < cols; dx++) {
+                              colors[(cy + dy) * cols + (cx + dx)] = color;
+                          }
+                      }
+                  }
+              }
+
+              private int randomColor(float i) {
+                  int alpha = (int) ((70 + rnd.nextInt(130)) * (0.4f + 0.6f * i));
+                  int pick = rnd.nextInt(100);
+                  int r;
+                  int g;
+                  int b;
+                  if (pick < 40) {
+                      r = 10 + rnd.nextInt(40);
+                      g = r;
+                      b = r;
+                  } else if (pick < 70) {
+                      r = 190 + rnd.nextInt(60);
+                      g = r;
+                      b = r;
+                  } else if (pick < 90) {
+                      r = 90 + rnd.nextInt(60);
+                      g = r;
+                      b = r;
+                  } else {
+                      r = rnd.nextInt(256);
+                      g = rnd.nextInt(256);
+                      b = rnd.nextInt(256);
+                  }
+                  return Color.argb(alpha, r, g, b);
+              }
+
+              @Override
+              protected void onDraw(Canvas canvas) {
+                  float i = prefs.getInt("intensity", 50) / 100f;
+                  if (i <= 0f || cols == 0 || rows == 0) return;
+
+                  // Bintik halus yang bergeser acak tiap gambar.
+                  float s = Math.max(1f, cell / 12f);
+                  noiseMatrix.setScale(s, s);
+                  noiseMatrix.postTranslate(rnd.nextInt(NOISE_SIZE), rnd.nextInt(NOISE_SIZE));
+                  noiseShader.setLocalMatrix(noiseMatrix);
+                  noisePaint.setAlpha((int) (255 * 0.55f * i));
+                  canvas.drawRect(0, 0, getWidth(), getHeight(), noisePaint);
+
+                  // Kotak-kotak.
+                  for (int y = 0; y < rows; y++) {
+                      for (int x = 0; x < cols; x++) {
+                          int c = colors[y * cols + x];
+                          if (c == 0) continue;
+                          blockPaint.setColor(c);
+                          canvas.drawRect(x * cell, y * cell, (x + 1) * cell, (y + 1) * cell, blockPaint);
+                      }
+                  }
+              }
+          }
+          __END_OF_FILE__
+          cat > app/src/main/java/com/buriklayar/app/OverlayService.java <<'__END_OF_FILE__'
+          package com.buriklayar.app;
+
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.app.Service;
+          import android.content.Intent;
+          import android.content.pm.ServiceInfo;
+          import android.graphics.PixelFormat;
+          import android.os.Build;
+          import android.os.IBinder;
+          import android.provider.Settings;
+          import android.view.Gravity;
+          import android.view.WindowManager;
+
+          /** Menampilkan GlitchView di atas semua aplikasi dan membiarkan sentuhan tembus. */
+          public class OverlayService extends Service {
+              public static final String ACTION_STOP = "com.buriklayar.app.STOP";
+              public static volatile boolean running = false;
+
+              private static final String CHANNEL_ID = "burik_layar";
+
+              private WindowManager wm;
+              private GlitchView view;
+
+              @Override
+              public int onStartCommand(Intent intent, int flags, int startId) {
+                  if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+                      stopSelf();
+                      return START_NOT_STICKY;
+                  }
+                  startInForeground();
+                  if (view == null) addOverlay();
+                  return START_NOT_STICKY;
+              }
+
+              private void startInForeground() {
+                  NotificationChannel channel = new NotificationChannel(
+                          CHANNEL_ID, "Burik Layar", NotificationManager.IMPORTANCE_LOW);
+                  NotificationManager nm = getSystemService(NotificationManager.class);
+                  nm.createNotificationChannel(channel);
+
+                  Intent stop = new Intent(this, OverlayService.class).setAction(ACTION_STOP);
+                  PendingIntent stopPi = PendingIntent.getService(
+                          this, 0, stop, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+                  Intent open = new Intent(this, MainActivity.class);
+                  PendingIntent openPi = PendingIntent.getActivity(
+                          this, 1, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+
+                  Notification n = new Notification.Builder(this, CHANNEL_ID)
+                          .setContentTitle("Burik Layar aktif")
+                          .setContentText("Ketuk untuk membuka pengaturan")
+                          .setSmallIcon(android.R.drawable.ic_dialog_info)
+                          .setContentIntent(openPi)
+                          .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Matikan", stopPi)
+                          .setOngoing(true)
+                          .build();
+
+                  if (Build.VERSION.SDK_INT >= 34) {
+                      startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                  } else {
+                      startForeground(1, n);
+                  }
+              }
+
+              private void addOverlay() {
+                  if (!Settings.canDrawOverlays(this)) {
+                      stopSelf();
+                      return;
+                  }
+                  wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+
+                  WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                          WindowManager.LayoutParams.MATCH_PARENT,
+                          WindowManager.LayoutParams.MATCH_PARENT,
+                          WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                  | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                                  | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                                  | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                                  | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+                          PixelFormat.TRANSLUCENT);
+                  lp.gravity = Gravity.TOP | Gravity.START;
+                  // Android 12+ memblokir sentuhan yang tembus lewat jendela dengan alpha di atas 0,8.
+                  lp.alpha = 0.79f;
+                  if (Build.VERSION.SDK_INT >= 28) {
+                      lp.layoutInDisplayCutoutMode =
+                              WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                  }
+
+                  view = new GlitchView(this);
+                  try {
+                      wm.addView(view, lp);
+                      running = true;
+                  } catch (Exception e) {
+                      view = null;
+                      stopSelf();
+                  }
+              }
+
+              @Override
+              public void onDestroy() {
+                  if (view != null && wm != null) {
+                      try {
+                          wm.removeView(view);
+                      } catch (Exception ignored) {
+                          // sudah terlepas
+                      }
+                  }
+                  view = null;
+                  running = false;
+                  super.onDestroy();
+              }
+
+              @Override
+              public IBinder onBind(Intent intent) {
+                  return null;
+              }
+          }
+          __END_OF_FILE__
+          cat > app/src/main/java/com/buriklayar/app/MainActivity.java <<'__END_OF_FILE__'
+          package com.buriklayar.app;
+
+          import android.Manifest;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.content.pm.PackageManager;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.SeekBar;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          public class MainActivity extends Activity {
+              private SharedPreferences prefs;
+              private TextView status;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  prefs = getSharedPreferences("cfg", MODE_PRIVATE);
+
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setPadding(dp(20), dp(48), dp(20), dp(24));
+
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.addView(root);
+                  setContentView(scroll);
+
+                  root.addView(text("Burik Layar", 28));
+                  root.addView(text("Menambah kotak-kotak dan bintik di atas layar supaya tampilan terlihat pecah. "
+                          + "Sentuhan tetap tembus ke aplikasi di bawahnya.", 14));
+
+                  status = text("", 16);
+                  root.addView(status);
+
+                  addSlider(root, "Intensitas", "intensity", 0, 100, 50, "");
+                  addSlider(root, "Ukuran kotak", "cell", 12, 80, 32, " dp");
+                  addSlider(root, "Jeda pergantian", "delay", 60, 400, 120, " ms");
+
+                  Button start = new Button(this);
+                  start.setText("Nyalakan");
+                  start.setOnClickListener(v -> startOverlay());
+                  root.addView(start);
+
+                  Button stop = new Button(this);
+                  stop.setText("Matikan");
+                  stop.setOnClickListener(v -> startService(
+                          new Intent(this, OverlayService.class).setAction(OverlayService.ACTION_STOP)));
+                  root.addView(stop);
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  status.set
